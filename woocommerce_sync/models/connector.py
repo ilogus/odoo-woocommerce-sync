@@ -4504,6 +4504,13 @@ class WoocommerceSyncConnector(models.Model):
                 stale_order_lines._woocommerce_sync_unlink_stale()
 
             # Apply the order state only after all line and delivery mutations have completed.
+            # A failed or expired payment cancels the order, but WooCommerce lets the customer pay it again later: reopen it, otherwise the status push sends 'cancelled' back over the paid order
+            if (
+                order_values['woocommerce_status'] in ('processing', 'on-hold', 'completed')
+                and odoo_sale_order.state == 'cancel'
+                and not any(line.qty_delivered or line.qty_invoiced for line in odoo_sale_order.order_line)
+            ):
+                odoo_sale_order.action_draft()
             if order_values['woocommerce_status'] in ('processing', 'on-hold', 'completed') and odoo_sale_order.state in ('draft', 'sent'):
                 odoo_sale_order.action_confirm()
             elif order_values['woocommerce_status'] in ('cancelled', 'refunded', 'failed', 'trash') and odoo_sale_order.state not in ('cancel', 'done'):
