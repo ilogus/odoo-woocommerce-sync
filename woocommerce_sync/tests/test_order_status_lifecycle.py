@@ -1,5 +1,6 @@
 """Tests for WooCommerce order status handling ('woocommerce_to_odoo_order_sync()' in connector.py, 'sale.order' overrides in models.py):
 - An order cancelled in WooCommerce is cancelled in Odoo (Odoo 16/18 only open the cancellation wizard without the 'disable_cancel_warning' context).
+- An order cancelled after a failed or expired payment is reopened and confirmed when WooCommerce reports it paid, so the status push does not cancel the paid order again.
 - Custom/plugin WooCommerce order statuses no longer make the order import fail.
 - Only WooCommerce orders bypass Odoo's restriction on deleting confirmed orders.
 """
@@ -85,3 +86,51 @@ class TestOrderStatusLifecycle(WoocommerceSyncCommon):
 
         with self.assertRaises(UserError):
             odoo_sale_order.unlink()
+
+    def test_failed_order_paid_again_is_reopened_and_confirmed(self):
+        woocommerce_order = make_woocommerce_order_payload(id=97005, number='97005', status='pending', line_items=[make_line_item(25)])
+        odoo_sale_order = self._sync_order(woocommerce_order)
+        self.assertEqual(odoo_sale_order.state, 'draft')
+
+        woocommerce_order['status'] = 'failed'
+        woocommerce_order['date_modified_gmt'] = bump_iso_datetime(woocommerce_order['date_modified_gmt'])
+        odoo_sale_order = self._sync_order(woocommerce_order, odoo_sale_order)
+        self.assertEqual(odoo_sale_order.state, 'cancel')
+
+        woocommerce_order['status'] = 'processing'
+        woocommerce_order['date_modified_gmt'] = bump_iso_datetime(woocommerce_order['date_modified_gmt'])
+        odoo_sale_order = self._sync_order(woocommerce_order, odoo_sale_order)
+
+        self.assertEqual(odoo_sale_order.state, 'sale')
+        self.assertEqual(odoo_sale_order.woocommerce_status, 'processing')
+        self.assertEqual(self.connector.odoo_to_woocommerce_order_status_map(odoo_sale_order), 'processing', 'The status push must not send the paid order back to cancelled')
+
+    def test_cancelled_order_set_back_to_completed_is_reopened(self):
+        woocommerce_order = make_woocommerce_order_payload(id=97006, number='97006', status='pending', line_items=[make_line_item(26)])
+        odoo_sale_order = self._sync_order(woocommerce_order)
+
+        woocommerce_order['status'] = 'cancelled'
+        woocommerce_order['date_modified_gmt'] = bump_iso_datetime(woocommerce_order['date_modified_gmt'])
+        odoo_sale_order = self._sync_order(woocommerce_order, odoo_sale_order)
+        self.assertEqual(odoo_sale_order.state, 'cancel')
+
+        woocommerce_order['status'] = 'completed'
+        woocommerce_order['date_modified_gmt'] = bump_iso_datetime(woocommerce_order['date_modified_gmt'])
+        odoo_sale_order = self._sync_order(woocommerce_order, odoo_sale_order)
+
+        self.assertEqual(odoo_sale_order.state, 'sale')
+        self.assertNotEqual(self.connector.odoo_to_woocommerce_order_status_map(odoo_sale_order), 'cancelled')
+
+    def test_cancelled_order_stays_cancelled_while_woocommerce_is_unpaid(self):
+        woocommerce_order = make_woocommerce_order_payload(id=97007, number='97007', status='pending', line_items=[make_line_item(27)])
+        odoo_sale_order = self._sync_order(woocommerce_order)
+
+        woocommerce_order['status'] = 'failed'
+        woocommerce_order['date_modified_gmt'] = bump_iso_datetime(woocommerce_order['date_modified_gmt'])
+        odoo_sale_order = self._sync_order(woocommerce_order, odoo_sale_order)
+
+        woocommerce_order['status'] = 'pending'
+        woocommerce_order['date_modified_gmt'] = bump_iso_datetime(woocommerce_order['date_modified_gmt'])
+        odoo_sale_order = self._sync_order(woocommerce_order, odoo_sale_order)
+
+        self.assertEqual(odoo_sale_order.state, 'cancel')
